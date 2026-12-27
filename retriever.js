@@ -3,18 +3,19 @@ import path from "path";
 import "dotenv/config";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { MemoryVectorStore } from "langchain/vectorstores/memory";
-import { HuggingFaceTransformersEmbeddings } from "@langchain/community/embeddings/hf_transformers";
+// import { HuggingFaceTransformersEmbeddings } from "@langchain/community/embeddings/hf_transformers";
 import { Document } from "@langchain/core/documents";
 import { fileURLToPath } from "url";
-import { env } from "@xenova/transformers";
+// import { env } from "@xenova/transformers";
 import { fetchAllPages } from "./data.js";
+import { embeddings } from "./embeddings.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Keep downloaded Hugging Face models in the project directory
-env.cacheDir = path.join(__dirname, ".cache", "transformers");
-env.useFSCache = true;
+// env.cacheDir = path.join(__dirname, ".cache", "transformers");
+// env.useFSCache = true;
 
 function loadBlogs() {
   // Load existing blogs from data.json
@@ -79,9 +80,9 @@ async function buildRetriever() {
   //  new OpenAIEmbeddings()
   // );
 
-  const embeddings = new HuggingFaceTransformersEmbeddings({
-    model: "Xenova/all-MiniLM-L6-v2",
-  });
+  // const embeddings = new HuggingFaceTransformersEmbeddings({
+  //   model: "Xenova/all-MiniLM-L6-v2",
+  // });
 
   console.log("⏳ Generating embeddings...");
 
