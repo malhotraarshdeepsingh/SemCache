@@ -51,6 +51,50 @@ export async function connectRedis() {
   console.log("Connected to Redis successfully.");
 }
 
+function normalizeQuestionForEmbedding(question) {
+  return question.replace(
+    /\bRAG\b/gi,
+    "retrieval augmented generation"
+  );
+}
+
+const OPPOSING_TERM_PAIRS = [
+  [
+    /\b(?:increase|increases|increased|increasing|rise|rises|rising|rose)\b/i,
+    /\b(?:decrease|decreases|decreased|decreasing|fall|falls|falling|fell)\b/i,
+  ],
+  [
+    /\b(?:buy|buys|buying|bought|purchase|purchases|purchasing)\b/i,
+    /\b(?:sell|sells|selling|sold)\b/i,
+  ],
+  [
+    /\b(?:up|upward|higher|higher than|more)\b/i,
+    /\b(?:down|downward|lower|lower than|less)\b/i,
+  ],
+  [
+    /\b(?:enable|enables|enabled|enabling)\b/i,
+    /\b(?:disable|disables|disabled|disabling)\b/i,
+  ],
+  [
+    /\b(?:start|starts|started|starting)\b/i,
+    /\b(?:stop|stops|stopped|stopping)\b/i,
+  ],
+  [
+    /\b(?:add|adds|added|adding|include|includes|included)\b/i,
+    /\b(?:remove|removes|removed|removing|exclude|excludes|excluded)\b/i,
+  ],
+];
+
+function hasContradictoryTerms(questionA, questionB) {
+  return OPPOSING_TERM_PAIRS.some(([patternA, patternB]) => {
+    return (
+      (patternA.test(questionA) && patternB.test(questionB)) ||
+      (patternB.test(questionA) && patternA.test(questionB))
+    );
+  });
+}
+
+
 // Convert embedding array to FLOAT32 binary buffer
 function vectorToBuffer(vector) {
   if (vector.length !== VECTOR_DIMENSION) {
@@ -116,6 +160,8 @@ export async function initializeCache() {
 }
 
 // Search for a semantically similar question
+
+// Search for a semantically similar question
 export async function findSimilarQuestion(question) {
   if (!question || !question.trim()) {
     throw new Error("Question cannot be empty.");
@@ -126,8 +172,8 @@ export async function findSimilarQuestion(question) {
   }
 
   // Generate query embedding using shared local model
-  const queryVector = await embeddings.embedQuery(question);
-
+  const normalizedQuestion = normalizeQuestionForEmbedding(question);
+  const queryVector = await embeddings.embedQuery(normalizedQuestion);
   const queryBuffer = vectorToBuffer(queryVector);
 
   // Redis KNN vector search
@@ -141,16 +187,12 @@ export async function findSimilarQuestion(question) {
       PARAMS: {
         query_vector: queryBuffer,
       },
-
       RETURN: ["question", "answer", "distance"],
-
       SORTBY: "distance",
-
       LIMIT: {
         from: 0,
         size: 1,
       },
-
       DIALECT: 2,
     }
   );
@@ -158,38 +200,83 @@ export async function findSimilarQuestion(question) {
   // No cached questions available
   if (!results.documents || results.documents.length === 0) {
     await redisClient.incr(STATS_MISSES);
-    return null;
+
+    return {
+      hit: false,
+      question: null,
+      similarity: null,
+      answer: null,
+      cacheKey: null,
+    };
   }
 
   const bestMatch = results.documents[0];
 
+  // Redis document fields are inside bestMatch.value
+  const matchedQuestion = bestMatch.value.question;
+  const matchedAnswer = bestMatch.value.answer;
   const distance = Number(bestMatch.value.distance);
 
   // Cosine distance = 1 - cosine similarity
   const similarity = 1 - distance;
 
+
+  // Reject questions containing opposing terms
+  if (hasContradictoryTerms(question, matchedQuestion)) {
+    console.log("⚠️ Contradictory questions detected:", {
+      incoming: question,
+      cached: matchedQuestion,
+    });
+
+    await redisClient.incr(STATS_MISSES);
+
+    return {
+      hit: false,
+      question: matchedQuestion,
+      similarity,
+      answer: null,
+      cacheKey: bestMatch.id,
+      reason: "contradictory_terms",
+    };
+  }
+
   console.log("🔍 Semantic cache match:", {
-    question: bestMatch.value.question,
+    question: matchedQuestion,
     similarity: similarity.toFixed(4),
   });
 
   // Check similarity threshold
   if (similarity < CACHE_THRESHOLD) {
+    console.log("❌ Semantic cache miss:", {
+      question: matchedQuestion,
+      similarity: similarity.toFixed(4),
+    });
+
     await redisClient.incr(STATS_MISSES);
-    return null;
+
+    return {
+      hit: false,
+      question: matchedQuestion,
+      similarity,
+      answer: null,
+      cacheKey: bestMatch.id,
+    };
   }
 
-  // Cache hit
+  // Semantic cache hit
+  console.log("✅ Semantic cache HIT:", matchedQuestion);
+
   await redisClient.incr(STATS_HITS);
 
   return {
     hit: true,
-    question: bestMatch.value.question,
-    answer: bestMatch.value.answer,
+    question: matchedQuestion,
+    answer: matchedAnswer,
     similarity,
     cacheKey: bestMatch.id,
   };
 }
+
 
 // Save question, answer and embedding
 export async function saveToCache(question, answer) {
@@ -206,7 +293,9 @@ export async function saveToCache(question, answer) {
   }
 
   // Generate embedding
-  const vector = await embeddings.embedQuery(question);
+  const normalizedQuestion = normalizeQuestionForEmbedding(question);
+
+  const vector = await embeddings.embedQuery(normalizedQuestion);
 
   const vectorBuffer = vectorToBuffer(vector);
 
@@ -266,6 +355,7 @@ export async function getCacheStats() {
 }
 
 // Clear cached questions and answers
+
 export async function clearCache() {
   if (!redisClient.isReady) {
     throw new Error("Redis is not connected.");
@@ -278,7 +368,10 @@ export async function clearCache() {
     MATCH: `${CACHE_PREFIX}*`,
     COUNT: 100,
   })) {
-    batch.push(key);
+    // scanIterator may return multiple keys in one iteration.
+    const keys = Array.isArray(key) ? key : [key];
+
+    batch.push(...keys);
 
     if (batch.length >= 100) {
       deleted += await redisClient.del(batch);
@@ -290,7 +383,7 @@ export async function clearCache() {
     deleted += await redisClient.del(batch);
   }
 
-  // Reset statistics
+  // Reset statistics.
   await redisClient.del([
     STATS_HITS,
     STATS_MISSES,
