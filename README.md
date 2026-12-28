@@ -209,9 +209,9 @@ npm run test:cache
 
 ### Evaluation Screenshots
 
+![Semantic cache performance metrics](docs/images/semantic-cache-metrics.png)
 ![Semantic cache evaluation report](docs/images/semantic-cache-evaluation.png)
 
-![Semantic cache performance metrics](docs/images/semantic-cache-metrics.png)
 
 > **Note:** These metrics represent a 12-case development evaluation dataset. They demonstrate the current implementation's performance on the selected cases, not guaranteed accuracy across all real-world queries. Larger and more diverse evaluations are needed for production assessment.
 
